@@ -3,8 +3,9 @@
 
     The same apps and users run four times with different placements: the
     tutorial's JSON allocation (everything on node 0), the lowest delay to each
-    app's users, the least central node, and the dependency-criticality planner. Halfway through, the two most
-    central nodes fail. The script prints how many requests still succeed.
+    app's users, the least central node, and the dependency-criticality planner.
+    Halfway through, the two most central nodes fail. The script prints how many
+    requests still succeed.
 
     Run from the repository root:
 
@@ -94,8 +95,7 @@ def run(placement_name, folder):
     s.run(STOP)
 
     # A request counts as served when its module processed it (a COMP_M row with the
-    # request id). Replies to users are traced only as link traffic, so a reply from a
-    # module on the user's own node would leave no record of its own.
+    # request id).
     events = pd.read_csv(folder + "sim_trace.csv")
     sent = events[(events["type"] == "SRC_M") & (events["time_emit"] >= T_FAIL)]
     served = events[events["type"] == "COMP_M"]
