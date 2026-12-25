@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Callable, Mapping
 
 import matplotlib.pyplot as plt
@@ -1051,6 +1052,8 @@ class Simulation:
         self._metrics_closed = False
         self._idle_event = threading.Event()
         self._idle_event.set()
+        self._failure: Exception | None = None
+        self._failure_traceback: TracebackType | None = None
         self.results_path = results_path
         self._registered_processes: dict[str, RegisteredProcess] = {}
         self._initial_users = copy.deepcopy(self.infrastructure.users)
@@ -2929,8 +2932,23 @@ class Simulation:
                 pass
             self._metrics_closed = True
 
+    def _raise_if_failed(self) -> None:
+        failure = self._failure
+        if failure is not None:
+            raise failure.with_traceback(self._failure_traceback)
+
+    def _record_failure(self, exc: Exception) -> None:
+        with self._lock:
+            exc.add_note(
+                "Raised in the YAIFS simulation thread at simulation time "
+                f"{float(self.sim.env.now):g}."
+            )
+            self._failure = exc
+            self._failure_traceback = exc.__traceback__
+
     def start_thread(self, step: float = 1.0) -> None:
         with self._lock:
+            self._raise_if_failed()
             self._step = float(step)
             self._stop_requested.clear()
             self._pause_event.set()
@@ -2944,6 +2962,12 @@ class Simulation:
             self._thread.start()
 
     def _run_loop(self) -> None:
+        try:
+            self._run_windows()
+        except Exception as exc:
+            self._record_failure(exc)
+
+    def _run_windows(self) -> None:
         while not self._stop_requested.is_set():
             self._pause_event.wait()
             if self._stop_requested.is_set():
@@ -2979,8 +3003,15 @@ class Simulation:
 
         The method schedules execution and returns immediately with a state
         snapshot. Poll `get_state()` to observe progress.
+
+        If the simulation thread raises, for example inside a registered
+        process, `get_state()` reports `failed` and `error`, and the
+        simulation does not continue. The next `run()`, `run_for()` or
+        `start_thread()` call raises that exception again. Call `stop()` to
+        close the metrics of a failed simulation.
         """
         with self._lock:
+            self._raise_if_failed()
             self._ensure_initialized()
             if step is not None:
                 self._step = float(step)
@@ -3000,6 +3031,10 @@ class Simulation:
         """
         Run the simulation until the requested stop time using the incremental
         execution loop, blocking until completion.
+
+        If the simulation thread raises before the stop time, this method
+        raises the same exception in the caller's thread. The exception has a
+        note with the simulation time at which the thread stopped.
         """
         with self._lock:
             now = float(self.sim.env.now)
@@ -3008,6 +3043,7 @@ class Simulation:
 
         while True:
             current = self.get_state()
+            self._raise_if_failed()
             if current["stop_requested"]:
                 return current
             scheduled_until = current["scheduled_until"]
@@ -3046,11 +3082,16 @@ class Simulation:
                 for deployed in app_modules.values():
                     alloc_module_count += len(deployed)
 
+            failure = self._failure
             return {
                 "now": float(self.sim.env.now),
                 "initialized": self._initialized,
                 "paused": not self._pause_event.is_set(),
                 "stop_requested": self._stop_requested.is_set(),
+                "failed": failure is not None,
+                "error": (
+                    None if failure is None else f"{type(failure).__name__}: {failure}"
+                ),
                 "scheduled_until": self._scheduled_until,
                 "step": self._step,
                 "network_buffer": int(getattr(self.sim, "network_pump", 0)),

@@ -1419,6 +1419,10 @@ class SimulationService:
 
         if managed.status == SimulationStatus.FAILED:
             return
+        if snapshot["failed"]:
+            managed.status = SimulationStatus.FAILED
+            managed.last_error = snapshot["error"]
+            return
         if snapshot["stop_requested"]:
             managed.status = SimulationStatus.STOPPED
             return
